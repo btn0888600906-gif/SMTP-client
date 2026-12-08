@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Distributed Socket SMTP Client (Rust)</title>
+    <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+    <header class="topbar">
+        <div>
+            <h1>Distributed Socket-Based SMTP Client</h1>
+            <p class="subtitle">RFC 5321 Raw TCP/TLS Socket Engine &bull; Gmail MSA &bull; 100% Rust</p>
+        </div>
+        <a class="btn btn-secondary" href="/">Refresh Dashboard</a>
+    </header>
+
+    <main class="container">
+        <p id="flash" class="flash" hidden></p>
+        <section class="metrics-grid" id="metrics">
+            <div class="metric-card">
+                <span class="metric-label">Total Jobs</span>
+                <span class="metric-value">{{ metrics.total }}</span>
+            </div>
+            <div class="metric-card accent-blue">
+                <span class="metric-label">Queued</span>
+                <span class="metric-value">{{ metrics.queued }}</span>
+            </div>
+            <div class="metric-card accent-amber">
+                <span class="metric-label">Claimed / Sending</span>
+                <span class="metric-value">{{ metrics.claimed }}</span>
+            </div>
+            <div class="metric-card accent-green">
+                <span class="metric-label">Delivered (250 OK)</span>
+                <span class="metric-value">{{ metrics.delivered }}</span>
+            </div>
+            <div class="metric-card accent-orange">
+                <span class="metric-label">Retry Scheduled</span>
+                <span class="metric-value">{{ metrics.retry_scheduled }}</span>
+            </div>
+            <div class="metric-card accent-red">
+                <span class="metric-label">Dead-Letter Queue</span>
+                <span class="metric-value">{{ metrics.dead_letter }}</span>
+            </div>
+        </section>
+
+        <div class="split-layout">
+            <section class="panel">
+                <h2>Compose &amp; Enqueue Email</h2>
+                <form action="/api/emails/form" method="post" enctype="multipart/form-data" class="form-stack">
+                    <div class="form-row">
+                        <label>From (Envelope &amp; Header)
+                            <input type="email" name="from" value="{{ default_from }}" placeholder="your-email@gmail.com" required />
+                        </label>
+                        <label>SMTP Preset
+                            <select id="preset" onchange="applyPreset(this.value)">
+                                <option value="custom">Current Default ({{ default_host }}:{{ default_port }})</option>
+                                <option value="gmail587">Gmail STARTTLS (smtp.gmail.com:587)</option>
+                                <option value="gmail465">Gmail Implicit TLS (smtp.gmail.com:465)</option>
+                                <option value="mock2525">Local Mock SMTP (127.0.0.1:2525 PLAIN)</option>
+                            </select>
+                        </label>
+                    </div>
+
+                    <div class="form-row-3">
+                        <label>Target Host
+                            <input type="text" id="target_host" name="target_host" value="{{ default_host }}" required />
+                        </label>
+                        <label>Port
+                            <input type="number" id="target_port" name="target_port" value="{{ default_port }}" required />
+                        </label>
+                        <label>TLS Mode
+                            <select id="tls_mode" name="tls_mode">
+                                <option value="STARTTLS" {% if default_tls_mode == "STARTTLS" %}selected{% endif %}>STARTTLS (587)</option>
+                                <option value="IMPLICIT_TLS" {% if default_tls_mode == "IMPLICIT_TLS" %}selected{% endif %}>IMPLICIT_TLS (465)</option>
+                                <option value="PLAIN" {% if default_tls_mode == "PLAIN" %}selected{% endif %}>PLAIN (Mock Only)</option>
+                            </select>
+                        </label>
+                    </div>
+
+                    <label>To (comma-separated)
+                        <input type="text" name="to" placeholder="recipient@example.com, team@example.com" required />
+                    </label>
+
+                    <div class="form-row">
+                        <label>Cc (optional)
+                            <input type="text" name="cc" placeholder="cc@example.com" />
+                        </label>
+                        <label>Bcc (hidden from headers per RFC 5321 §7.2)
+                            <input type="text" name="bcc" placeholder="bcc@example.com" />
+                        </label>
+                    </div>
+
+                    <label>Subject (UTF-8 Vietnamese supported via RFC 2047)
+                        <input type="text" name="subject" placeholder="Báo cáo đồ án Distributed Systems" required />
+                    </label>
+
+                    <label>Plain Text Body
+                        <textarea name="text_body" rows="4" placeholder="Hello from our raw Rust TCP/TLS Socket SMTP client!" required></textarea>
+                    </label>
+
+                    <label>HTML Body (optional - sends multipart/alternative)
+                        <textarea name="html_body" rows="3" placeholder="<h2>Hello!</h2><p>Sent via RFC 5321 Socket Client.</p>"></textarea>
+                    </label>
+
+                    <label>Attachment (optional - Base64 MIME)
+                        <input type="file" name="attachment" />
+                    </label>
+
+                    <button type="submit" class="btn btn-primary">Enqueue Email Job (202 Accepted)</button>
+                </form>
+            </section>
+
+            <section class="panel" id="queue-panel">
+                <h2>Distributed Mail Queue</h2>
+                {% if jobs.is_empty() %}
+                    <p class="empty-state">No jobs in queue yet. Compose an email on the left to test the distributed worker pipeline.</p>
+                {% else %}
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Status</th>
+                                    <th>Subject / Target</th>
+                                    <th>Attempts</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for job in jobs %}
+                                <tr>
+                                    <td><span class="badge badge-{{ job.status.as_str() }}">{{ job.status.as_str() }}</span></td>
+                                    <td>
+                                        <div class="job-title">{{ job.subject }}</div>
+                                        <div class="job-meta">{{ job.target_host }}:{{ job.target_port }} ({{ job.tls_mode.as_str() }})</div>
+                                        {% if let Some(err) = job.last_error %}
+                                            <div class="job-err">{{ err }}</div>
+                                        {% endif %}
+                                    </td>
+                                    <td>{{ job.attempt_count }} / {{ job.max_attempts }}</td>
+                                    <td class="actions-cell">
+                                        <a class="btn btn-small" href="/jobs/{{ job.job_id }}">Inspect C:/S:</a>
+                                        {% if job.status.as_str() == "DEAD_LETTER" %}
+                                            <button class="btn btn-small btn-warn" type="button" data-retry-job="{{ job.job_id }}">Retry</button>
+                                        {% endif %}
+                                    </td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                {% endif %}
+            </section>
+        </div>
+    </main>
+
+    <script>
+        function applyPreset(val) {
+            const host = document.getElementById('target_host');
+            const port = document.getElementById('target_port');
+            const tls = document.getElementById('tls_mode');
+            if (val === 'gmail587') {
+                host.value = 'smtp.gmail.com'; port.value = '587'; tls.value = 'STARTTLS';
+            } else if (val === 'gmail465') {
+                host.value = 'smtp.gmail.com'; port.value = '465'; tls.value = 'IMPLICIT_TLS';
+            } else if (val === 'mock2525') {
+                host.value = '127.0.0.1'; port.value = '2525'; tls.value = 'PLAIN';
+            }
+        }
+
+        let flashTimer;
+
+        function showFlash(message, isError) {
+            const flash = document.getElementById('flash');
+            if (!flash) return;
+            flash.textContent = message;
+            flash.dataset.kind = isError ? 'error' : 'ok';
+            flash.hidden = false;
+            window.clearTimeout(flashTimer);
+            flashTimer = window.setTimeout(() => { flash.hidden = true; }, 6000);
+        }
+
+        async function retryJob(button) {
+            button.disabled = true;
+            try {
+                const res = await fetch(
+                    '/api/jobs/' + encodeURIComponent(button.dataset.retryJob) + '/retry',
+                    { method: 'POST' }
+                );
+                if (!res.ok) {
+                    const detail = (await res.text()).trim();
+                    showFlash('Retry failed (' + res.status + '): ' + (detail || res.statusText), true);
+                    button.disabled = false;
+                    return;
+                }
+                showFlash('Job requeued.', false);
+                await refreshQueue();
+            } catch (error) {
+                showFlash('Retry failed: ' + error, true);
+                button.disabled = false;
+            }
+        }
+
+        // Event delegation: the queue table is replaced by the auto-refresh below,
+        // so listeners must live on a stable ancestor.
+        document.addEventListener('click', (event) => {
+            const target = event.target instanceof Element
+                ? event.target.closest('[data-retry-job]')
+                : null;
+            if (!target) return;
+            event.preventDefault();
+            retryJob(target);
+        });
+
+        // Refresh metrics and queue rows without touching the compose form. The
+        // server-rendered HTML is reused instead of re-implementing escaping in JS.
+        async function refreshQueue() {
+            if (document.hidden) return;
+            try {
+                const res = await fetch('/', { cache: 'no-store' });
+                if (!res.ok) return;
+                const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+                for (const id of ['metrics', 'queue-panel']) {
+                    const fresh = doc.getElementById(id);
+                    const current = document.getElementById(id);
+                    if (fresh && current) {
+                        current.replaceWith(document.importNode(fresh, true));
+                    }
+                }
+            } catch (_) {
+                // Transient network error: the next tick retries.
+            }
+        }
+
+        window.setInterval(refreshQueue, 5000);
+    </script>
+</body>
+</html>

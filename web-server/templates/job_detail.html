@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SMTP Protocol Inspector - {{ job.subject }}</title>
+    <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+    <header class="topbar">
+        <div>
+            <h1>SMTP Protocol Inspector</h1>
+            <p class="subtitle">Job ID: {{ job.job_id }} &bull; Message-ID: {{ job.message_id }}</p>
+        </div>
+        <div class="header-actions">
+            <a class="btn btn-secondary" href="/jobs/{{ job.job_id }}">Refresh</a>
+            <a class="btn btn-primary" href="/">&larr; Back to Dashboard</a>
+        </div>
+    </header>
+
+    <main class="container">
+        <section class="panel">
+            <div class="detail-header">
+                <div>
+                    <h2>{{ job.subject }}</h2>
+                    <p class="job-meta">From: <strong>{{ job.sender_address }}</strong> &rarr; {{ job.target_host }}:{{ job.target_port }} ({{ job.tls_mode.as_str() }})</p>
+                </div>
+                <span class="badge badge-{{ job.status.as_str() }}">{{ job.status.as_str() }}</span>
+            </div>
+
+            <h3>Recipients</h3>
+            <div class="chip-list">
+                {% for rcpt in job.recipients %}
+                    <span class="chip"><strong>{{ rcpt.recipient_type.as_str() }}:</strong> {{ rcpt.recipient_address }} ({{ rcpt.delivery_status }})</span>
+                {% endfor %}
+            </div>
+
+            {% if let Some(err) = job.last_error %}
+                <div class="alert-error"><strong>Last Error:</strong> {{ err }}</div>
+            {% endif %}
+        </section>
+
+        <section class="panel">
+            <h2>Delivery Attempts ({{ attempts.len() }})</h2>
+            {% if attempts.is_empty() %}
+                <p class="empty-state">Waiting for a Worker Node (<code>cargo run -p worker</code>) to claim this job...</p>
+            {% else %}
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>#</th>
+                                <th>Worker Node</th>
+                                <th>Outcome</th>
+                                <th>SMTP Code</th>
+                                <th>Detail</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for a in attempts %}
+                            <tr>
+                                <td>{{ a.attempt_number }}</td>
+                                <td><code>{{ a.worker_id }}</code></td>
+                                <td><span class="badge badge-{{ a.outcome }}">{{ a.outcome }}</span></td>
+                                <td>{% if let Some(code) = a.smtp_reply_code %}{{ code }}{% else %}-{% endif %}</td>
+                                <td>{% if let Some(d) = a.error_detail %}{{ d }}{% else %}OK{% endif %}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% endif %}
+        </section>
+
+        <section class="panel">
+            <h2>Raw Socket SMTP Wire Transcript (Redacted)</h2>
+            {% if transcript_sessions.is_empty() %}
+                <p class="empty-state">No socket frames recorded yet. Refresh once a worker processes this job.</p>
+            {% else %}
+                {% if self.multi_session %}
+                    <p class="job-meta">{{ transcript_sessions.len() }} delivery sessions recorded; each block below is one SMTP connection.</p>
+                {% endif %}
+                <div class="terminal">
+                    {% for session in transcript_sessions %}
+                        {% if self.multi_session %}
+                            <div class="term-session">Session {{ session.index }}</div>
+                        {% endif %}
+                        {% for line in session.lines %}
+                            <div class="term-line dir-{{ line.direction.as_str() }}">
+                                <span class="term-dir">{{ line.direction.as_str() }}:</span>
+                                <span class="term-text">{{ line.content }}</span>
+                            </div>
+                        {% endfor %}
+                    {% endfor %}
+                </div>
+            {% endif %}
+        </section>
+    </main>
+</body>
+</html>
